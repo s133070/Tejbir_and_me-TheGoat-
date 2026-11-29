@@ -1,6 +1,7 @@
 // De schermen van Unbreakable. Navigeren gebeurt met het deel na # in de URL.
 
-import { api, currentUser, setUser } from './api.js';
+import { api } from './api.js';
+import { initAuth, isLoggedIn, currentUser, login, logout } from './auth.js';
 import { normalize, encrypt, decrypt, sign, verify } from './crypto.js';
 
 const app = document.getElementById('app');
@@ -21,13 +22,18 @@ function formatDate(value) {
 }
 
 function showWho() {
-    const user = currentUser();
-    document.getElementById('who').innerHTML = user
-        ? `Je bent <strong>${escapeHtml(user)}</strong> (<a href="#/">wisselen</a>)`
-        : '';
+    const who = document.getElementById('who');
+    if (!isLoggedIn()) {
+        who.innerHTML = '<button id="nav-login" class="btn btn-sm btn-outline-light">Inloggen</button>';
+        document.getElementById('nav-login').addEventListener('click', () => login());
+        return;
+    }
+    who.innerHTML = `Ingelogd als <strong>${escapeHtml(currentUser())}</strong>
+        <button id="nav-logout" class="btn btn-sm btn-outline-light ml-2">Uitloggen</button>`;
+    document.getElementById('nav-logout').addEventListener('click', () => logout());
 }
 
-// ------------------------------------------------------------------ naam kiezen
+// ------------------------------------------------------------------ startpagina
 
 function renderLogin() {
     const user = currentUser();
@@ -37,26 +43,21 @@ function renderLogin() {
             <p class="lead">Berichten die niemand anders kan lezen. Dat is toch de bedoeling.</p>
         </div>
         <div class="row justify-content-center">
-            <div class="col-md-5">
-                ${user ? `<p>Je gebruikt Unbreakable als <strong>${escapeHtml(user)}</strong>.
-                          <a href="#/inbox">Naar je inbox</a></p>
-                          <p>Iemand anders? Vul hieronder een andere naam in.</p>` : ''}
-                <form id="login">
-                    <div class="form-group">
-                        <label for="name">Wie ben je?</label>
-                        <input id="name" class="form-control" placeholder="bijvoorbeeld Anna"
-                               required minlength="2" maxlength="40" />
-                    </div>
-                    <button type="submit" class="btn btn-primary">Verder</button>
-                </form>
+            <div class="col-md-5 text-center">
+                ${user
+                    ? `<p>Je bent ingelogd als <strong>${escapeHtml(user)}</strong>.</p>
+                       <a href="#/inbox" class="btn btn-primary">Naar je inbox</a>
+                       <button id="logout" class="btn btn-outline-secondary">Uitloggen</button>`
+                    : `<p>Log in om berichten te versturen en te lezen.</p>
+                       <button id="login" class="btn btn-primary">Inloggen</button>`}
             </div>
         </div>`;
 
-    document.getElementById('login').addEventListener('submit', (event) => {
-        event.preventDefault();
-        setUser(document.getElementById('name').value.trim());
-        location.hash = '#/inbox';
-    });
+    if (user) {
+        document.getElementById('logout').addEventListener('click', () => logout());
+    } else {
+        document.getElementById('login').addEventListener('click', () => login());
+    }
 }
 
 // ------------------------------------------------------------------ inbox
@@ -302,7 +303,7 @@ async function route() {
         if (path === '/over') {
             return renderAbout();
         }
-        if (!currentUser()) {
+        if (!isLoggedIn()) {
             location.hash = '#/';
             return;
         }
@@ -322,5 +323,11 @@ async function route() {
     }
 }
 
+// Eerst bij Keycloak nagaan of je ingelogd bent, pas daarna de pagina tonen.
+try {
+    await initAuth();
+} catch (error) {
+    app.innerHTML = '<div class="alert alert-danger">Kan geen verbinding maken met de loginserver.</div>';
+}
 window.addEventListener('hashchange', route);
 route();

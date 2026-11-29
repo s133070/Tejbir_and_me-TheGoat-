@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Newtonsoft.Json;
 using Unbreakable.Data;
@@ -8,6 +9,37 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddDbContext<UnbreakableContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("Unbreakable")));
+
+// Inloggen via Keycloak (OpenID Connect). De SPA stuurt een access token mee als
+// "Authorization: Bearer ...". We controleren de handtekening (publieke sleutel van Keycloak),
+// de uitgever (issuer), de vervaldatum en voor welke client het token gemaakt is.
+var authority = builder.Configuration["Keycloak:Authority"];
+var clientId = builder.Configuration["Keycloak:ClientId"];
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.Authority = authority;
+        options.MapInboundClaims = false;            // claimnamen houden zoals Keycloak ze geeft
+        options.TokenValidationParameters.ValidIssuer = authority;
+        options.TokenValidationParameters.ValidateAudience = false; // Keycloak zet geen aud voor een SPA-client; we controleren azp hieronder
+        options.TokenValidationParameters.NameClaimType = "preferred_username";
+        options.TokenValidationParameters.ClockSkew = TimeSpan.FromSeconds(30);
+        options.Events = new JwtBearerEvents
+        {
+            // Enkel tokens die Keycloak voor onze eigen app (client) uitgaf, worden aanvaard.
+            OnTokenValidated = context =>
+            {
+                if (context.Principal?.FindFirst("azp")?.Value != clientId)
+                {
+                    context.Fail("Token is niet voor deze applicatie uitgegeven.");
+                }
+                return Task.CompletedTask;
+            }
+        };
+    });
+builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
@@ -43,10 +75,13 @@ if (app.Environment.IsDevelopment())
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
+app.UseAuthentication();
+app.UseAuthorization();
+
 app.MapGet("/health", () => "ok");
 
-// De API. Wie je bent, staat voorlopig in de header X-User.
-var api = app.MapGroup("/api");
+// De API. Wie je bent, komt uit het access token van Keycloak; zonder geldig token krijg je 401.
+var api = app.MapGroup("/api").RequireAuthorization();
 
 api.MapGet("/users", async (UnbreakableContext db) =>
 {
@@ -194,7 +229,8 @@ api.MapDelete("/messages/{id:int}", async (int id, HttpRequest request, Unbreaka
 
 app.Run();
 
+// De gebruikersnaam uit het gecontroleerde token van Keycloak, niet meer uit een header die de browser zelf kiest.
 static string CurrentUser(HttpRequest request)
 {
-    return request.Headers["X-User"].ToString();
+    return request.HttpContext.User.FindFirst("preferred_username")?.Value;
 }

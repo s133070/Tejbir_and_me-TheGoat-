@@ -3,6 +3,8 @@ services:
     build: ./app
     environment:
       ConnectionStrings__Unbreakable: "Host=db;Port=5432;Database=${APP_DB_NAME:-unbreakable};Username=${APP_DB_USER:-unbreakable};Password=${APP_DB_PASSWORD}"
+      Keycloak__Authority: "https://g13.ipv6.thelastgym.be/auth/realms/Unbreakable_app"
+      Keycloak__ClientId: "unbreakable-web"
     depends_on:
       - db
     restart: unless-stopped

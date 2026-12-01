@@ -12,6 +12,12 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.*" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
+    <PackageReference Include="OpenFga.Sdk" Version="0.10.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Het OpenFGA-autorisatiemodel; de app schrijft het bij het opstarten weg naar OpenFGA. -->
+    <None Include="Authorization/model.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

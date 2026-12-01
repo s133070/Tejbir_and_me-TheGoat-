@@ -1,0 +1,18 @@
+model
+  schema 1.1
+
+# Een gebruiker, zoals Keycloak hem kent (preferred_username), bv. user:liam.
+type user
+
+# Een bericht in Unbreakable, bv. message:42 (42 = Id in de databank).
+type message
+  relations
+    # Feiten: de API schrijft deze twee tuples weg bij elk nieuw bericht.
+    define sender: [user]
+    define recipient: [user]
+
+    # Regels (afgeleid): wat mag wie?
+    # Enkel de ontvanger mag een bericht lezen (openen, inbox, zoeken, export).
+    define can_read: recipient
+    # Enkel de afzender mag een bericht verwijderen.
+    define can_delete: sender

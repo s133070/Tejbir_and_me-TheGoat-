@@ -44,7 +44,8 @@ public class Message
 
 // Wat de client mag meesturen. Id, Sender en SentAt bepaalt de server zelf.
 public record NewMessage(
-    [property: Required, StringLength(40, MinimumLength = 2)] string Recipient,
+    // Enkel tekens die in een Keycloak-gebruikersnaam en in een OpenFGA-id (user:<naam>) passen.
+    [property: Required, RegularExpression("^[A-Za-z0-9._@-]{2,40}$")] string Recipient,
     [property: Required, RegularExpression("^[A-Z0-9_]{1,40}$")] string Subject,
     [property: Required, RegularExpression("^[A-Z0-9_]{1,40}$")] string Body,
     [property: Range(1, 50)] int KeyLine,

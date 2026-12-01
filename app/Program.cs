@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Newtonsoft.Json;
+using Unbreakable.Authorization;
 using Unbreakable.Data;
 using Unbreakable.Models;
 
@@ -41,6 +42,9 @@ builder.Services
     });
 builder.Services.AddAuthorization();
 
+// OpenFGA is de PDP: die beslist wie welk bericht mag lezen of verwijderen.
+builder.Services.AddSingleton<Pdp>();
+
 var app = builder.Build();
 
 // Databank aanmaken. Geen voorbeeldberichten meer: de databank bevat enkel ciphertext.
@@ -62,6 +66,28 @@ using (var scope = app.Services.CreateScope())
             logger.LogWarning("Databank nog niet bereikbaar ({Error}), poging {Attempt}", ex.Message, attempt);
             Thread.Sleep(2000);
         }
+    }
+
+    // OpenFGA klaarzetten: store + autorisatiemodel. OpenFGA kan ook iets later opstarten.
+    var pdp = scope.ServiceProvider.GetRequiredService<Pdp>();
+    for (var attempt = 1; attempt <= 30; attempt++)
+    {
+        try
+        {
+            await pdp.InitializeAsync();
+            break;
+        }
+        catch (Exception ex) when (attempt < 30)
+        {
+            logger.LogWarning("OpenFGA nog niet bereikbaar ({Error}), poging {Attempt}", ex.Message, attempt);
+            Thread.Sleep(2000);
+        }
+    }
+
+    // Berichten van voor OpenFGA hebben nog geen tuples: die schrijven we één keer bij (bestaande tuples worden genegeerd).
+    foreach (var m in context.Messages.ToList())
+    {
+        await pdp.WriteMessageTuplesAsync(m.Id, m.Sender, m.Recipient);
     }
 }
 
@@ -90,7 +116,7 @@ api.MapGet("/users", async (UnbreakableContext db) =>
     return Results.Ok(senders.Union(recipients).OrderBy(name => name).ToList());
 });
 
-api.MapGet("/messages", async (HttpRequest request, UnbreakableContext db) =>
+api.MapGet("/messages", async (HttpRequest request, UnbreakableContext db, Pdp pdp) =>
 {
     var user = CurrentUser(request);
     if (string.IsNullOrEmpty(user))
@@ -98,7 +124,9 @@ api.MapGet("/messages", async (HttpRequest request, UnbreakableContext db) =>
         return Results.Unauthorized();
     }
 
-    var inbox = db.Messages.Where(m => m.Recipient == user);
+    // Welke berichten mag je lezen? Dat beslist de PDP (ListObjects), niet de API.
+    var allowed = await pdp.ListMessagesAsync(user, "can_read");
+    var inbox = db.Messages.Where(m => allowed.Contains(m.Id));
 
     var from = request.Query["from"].ToString();
     if (!string.IsNullOrEmpty(from))
@@ -109,7 +137,7 @@ api.MapGet("/messages", async (HttpRequest request, UnbreakableContext db) =>
     return Results.Ok(await inbox.OrderByDescending(m => m.SentAt).ToListAsync());
 });
 
-api.MapGet("/messages/search", async (HttpRequest request, UnbreakableContext db) =>
+api.MapGet("/messages/search", async (HttpRequest request, UnbreakableContext db, Pdp pdp) =>
 {
     var user = CurrentUser(request);
     if (string.IsNullOrEmpty(user))
@@ -119,14 +147,15 @@ api.MapGet("/messages/search", async (HttpRequest request, UnbreakableContext db
 
     // Zoeken in ciphertext heeft geen zin; enkel op afzender, met een geparametriseerde query (geen SQL-injectie).
     var q = request.Query["q"].ToString();
+    var allowed = await pdp.ListMessagesAsync(user, "can_read");
     var messages = await db.Messages
-        .Where(m => m.Recipient == user && EF.Functions.ILike(m.Sender, "%" + q + "%"))
+        .Where(m => allowed.Contains(m.Id) && EF.Functions.ILike(m.Sender, "%" + q + "%"))
         .OrderByDescending(m => m.SentAt)
         .ToListAsync();
     return Results.Ok(messages);
 });
 
-api.MapGet("/messages/export", async (HttpRequest request, UnbreakableContext db) =>
+api.MapGet("/messages/export", async (HttpRequest request, UnbreakableContext db, Pdp pdp) =>
 {
     var user = CurrentUser(request);
     if (string.IsNullOrEmpty(user))
@@ -134,15 +163,16 @@ api.MapGet("/messages/export", async (HttpRequest request, UnbreakableContext db
         return Results.Unauthorized();
     }
 
+    var allowed = await pdp.ListMessagesAsync(user, "can_read");
     var messages = await db.Messages
-        .Where(m => m.Recipient == user)
+        .Where(m => allowed.Contains(m.Id))
         .OrderBy(m => m.SentAt)
         .ToListAsync();
 
     return Results.Text(JsonConvert.SerializeObject(messages, Formatting.Indented), "application/json");
 });
 
-api.MapGet("/messages/{id:int}", async (int id, HttpRequest request, UnbreakableContext db) =>
+api.MapGet("/messages/{id:int}", async (int id, HttpRequest request, UnbreakableContext db, Pdp pdp) =>
 {
     var user = CurrentUser(request);
     if (string.IsNullOrEmpty(user))
@@ -150,14 +180,36 @@ api.MapGet("/messages/{id:int}", async (int id, HttpRequest request, Unbreakable
         return Results.Unauthorized();
     }
 
-    // Enkel afzender en ontvanger mogen een bericht opvragen.
+    // Eerst de PDP: mag deze gebruiker dit bericht lezen? Nee = 404, zodat je ook niet te weten komt of het bestaat.
+    if (!await pdp.CheckAsync(user, "can_read", id))
+    {
+        return Results.NotFound();
+    }
+
     var message = await db.Messages.FindAsync(id);
-    return message == null || (message.Recipient != user && message.Sender != user)
-        ? Results.NotFound()
-        : Results.Ok(message);
+    return message == null ? Results.NotFound() : Results.Ok(message);
 });
 
-api.MapPost("/messages", async (NewMessage input, HttpRequest request, UnbreakableContext db) =>
+// Je verzonden berichten: de berichten waarop je can_delete hebt (= de afzender). Enkel om ze te kunnen verwijderen;
+// de API geeft hier geen ciphertext of MAC mee, want enkel de ontvanger mag het bericht lezen.
+api.MapGet("/messages/sent", async (HttpRequest request, UnbreakableContext db, Pdp pdp) =>
+{
+    var user = CurrentUser(request);
+    if (string.IsNullOrEmpty(user))
+    {
+        return Results.Unauthorized();
+    }
+
+    var allowed = await pdp.ListMessagesAsync(user, "can_delete");
+    var sent = await db.Messages
+        .Where(m => allowed.Contains(m.Id))
+        .OrderByDescending(m => m.SentAt)
+        .Select(m => new { m.Id, m.Recipient, m.KeyLine, m.SentAt })
+        .ToListAsync();
+    return Results.Ok(sent);
+});
+
+api.MapPost("/messages", async (NewMessage input, HttpRequest request, UnbreakableContext db, Pdp pdp) =>
 {
     var user = CurrentUser(request);
     if (string.IsNullOrEmpty(user))
@@ -187,7 +239,7 @@ api.MapPost("/messages", async (NewMessage input, HttpRequest request, Unbreakab
     var message = new Message
     {
         Sender = user,
-        Recipient = input.Recipient,
+        Recipient = input.Recipient.ToLowerInvariant(), // Keycloak bewaart gebruikersnamen in kleine letters
         Subject = input.Subject,
         Body = input.Body,
         KeyLine = input.KeyLine,
@@ -204,10 +256,23 @@ api.MapPost("/messages", async (NewMessage input, HttpRequest request, Unbreakab
     db.Messages.Add(message);
     await db.SaveChangesAsync();
 
+    // Afzender en ontvanger als tuples naar de PDP. Lukt dat niet, dan halen we het bericht weer weg:
+    // een bericht zonder tuples kan toch niemand lezen of verwijderen.
+    try
+    {
+        await pdp.WriteMessageTuplesAsync(message.Id, message.Sender, message.Recipient);
+    }
+    catch
+    {
+        db.Messages.Remove(message);
+        await db.SaveChangesAsync();
+        throw;
+    }
+
     return Results.Created($"/api/messages/{message.Id}", message);
 });
 
-api.MapDelete("/messages/{id:int}", async (int id, HttpRequest request, UnbreakableContext db) =>
+api.MapDelete("/messages/{id:int}", async (int id, HttpRequest request, UnbreakableContext db, Pdp pdp) =>
 {
     var user = CurrentUser(request);
     if (string.IsNullOrEmpty(user))
@@ -215,15 +280,21 @@ api.MapDelete("/messages/{id:int}", async (int id, HttpRequest request, Unbreaka
         return Results.Unauthorized();
     }
 
-    // Enkel de ontvanger mag een bericht verwijderen.
+    // Eerst de PDP: mag deze gebruiker dit bericht verwijderen?
+    if (!await pdp.CheckAsync(user, "can_delete", id))
+    {
+        return Results.NotFound();
+    }
+
     var message = await db.Messages.FindAsync(id);
-    if (message == null || message.Recipient != user)
+    if (message == null)
     {
         return Results.NotFound();
     }
 
     db.Messages.Remove(message);
     await db.SaveChangesAsync();
+    await pdp.DeleteMessageTuplesAsync(message.Id, message.Sender, message.Recipient);
     return Results.NoContent();
 });
 

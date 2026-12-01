@@ -1,0 +1,45 @@
+# Tests voor het autorisatiemodel. Uitvoeren met de OpenFGA CLI:
+#   fga model test --tests openfga/store.fga.yaml
+name: unbreakable
+model_file: ./model.fga
+
+tuples:
+  # Bericht 1: liam stuurt naar tejbir.
+  - user: user:liam
+    relation: sender
+    object: message:1
+  - user: user:tejbir
+    relation: recipient
+    object: message:1
+
+tests:
+  - name: enkel de ontvanger leest, enkel de afzender verwijdert
+    check:
+      - user: user:tejbir
+        object: message:1
+        assertions:
+          can_read: true
+          can_delete: false
+      - user: user:liam
+        object: message:1
+        assertions:
+          can_read: false
+          can_delete: true
+      - user: user:mallory
+        object: message:1
+        assertions:
+          can_read: false
+          can_delete: false
+    list_objects:
+      - user: user:tejbir
+        type: message
+        assertions:
+          can_read:
+            - message:1
+          can_delete: []
+      - user: user:liam
+        type: message
+        assertions:
+          can_read: []
+          can_delete:
+            - message:1

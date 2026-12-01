@@ -76,6 +76,7 @@ async function renderInbox(params) {
         <h1>Inbox van ${escapeHtml(user)}</h1>
         <p>
             <a href="#/nieuw" class="btn btn-primary">Nieuw bericht</a>
+            <a href="#/verzonden" class="btn btn-outline-secondary">Verzonden</a>
             <button id="export" class="btn btn-outline-secondary">Exporteer als JSON</button>
         </p>
         <form id="filter" class="mb-3">
@@ -166,7 +167,6 @@ async function renderMessage(id) {
         </form>
         <div id="result"></div>
         <p>
-            <button id="delete" class="btn btn-outline-danger">Verwijderen</button>
             <a href="#/inbox" class="btn btn-link">Terug naar je inbox</a>
         </p>`;
 
@@ -191,12 +191,40 @@ async function renderMessage(id) {
             result.textContent = error.message;
         }
     });
+}
 
-    document.getElementById('delete').addEventListener('click', async () => {
-        if (confirm('Ben je zeker dat je dit bericht wil verwijderen?')) {
-            await api.remove(id);
-            location.hash = '#/inbox';
-        }
+// ------------------------------------------------------------------ verzonden berichten
+
+// Enkel de afzender mag een bericht verwijderen (can_delete in OpenFGA). Lezen kan hij het niet:
+// de API geeft hier enkel ontvanger, lijn en datum mee, geen ciphertext.
+async function renderSent() {
+    const sent = await api.sent();
+
+    const rows = sent.map(m => `
+        <tr>
+            <td>${escapeHtml(m.recipient)}</td>
+            <td>${m.keyLine}</td>
+            <td>${formatDate(m.sentAt)}</td>
+            <td><button class="btn btn-sm btn-outline-danger" data-delete="${m.id}">Verwijderen</button></td>
+        </tr>`).join('');
+
+    app.innerHTML = `
+        <h1>Verzonden berichten</h1>
+        <p><a href="#/inbox" class="btn btn-link px-0">Terug naar je inbox</a></p>
+        ${sent.length
+            ? `<table class="table">
+                   <thead><tr><th>Aan</th><th>Codeboeklijn</th><th>Verzonden</th><th></th></tr></thead>
+                   <tbody>${rows}</tbody>
+               </table>`
+            : '<p class="text-muted">Je hebt nog geen berichten verstuurd.</p>'}`;
+
+    app.querySelectorAll('[data-delete]').forEach(button => {
+        button.addEventListener('click', async () => {
+            if (confirm('Ben je zeker dat je dit bericht wil verwijderen?')) {
+                await api.remove(button.dataset.delete);
+                await renderSent();
+            }
+        });
     });
 }
 
@@ -312,6 +340,9 @@ async function route() {
         }
         if (path === '/nieuw') {
             return await renderNew();
+        }
+        if (path === '/verzonden') {
+            return await renderSent();
         }
         const match = path.match(/^\/bericht\/(\d+)$/);
         if (match) {

@@ -5,12 +5,16 @@ services:
       ConnectionStrings__Unbreakable: "Host=db;Port=5432;Database=${APP_DB_NAME:-unbreakable};Username=${APP_DB_USER:-unbreakable};Password=${APP_DB_PASSWORD}"
       Keycloak__Authority: "https://g13.ipv6.thelastgym.be/auth/realms/Unbreakable_app"
       Keycloak__ClientId: "unbreakable-web"
+      OpenFga__ApiUrl: "http://openfga:8080"
+      OpenFga__ApiKey: "${FGA_API_KEY}"
     depends_on:
       - db
+      - openfga
     restart: unless-stopped
     networks:
       - bw-services
       - app-db
+      - app-fga
 
   db:
     image: postgres:17
@@ -23,6 +27,60 @@ services:
     restart: unless-stopped
     networks:
       - app-db
+
+  # OpenFGA: de PDP. Beslist wie welk bericht mag lezen/verwijderen op basis van tuples (afzender/ontvanger).
+  # Enkel bereikbaar voor de app (intern netwerk app-fga, geen poort naar buiten) en enkel met de preshared key.
+  openfga:
+    image: openfga/openfga:v1.23.0
+    command: run
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://fga-db:5432/${FGA_DB_NAME:-openfga}?sslmode=disable"
+      OPENFGA_DATASTORE_USERNAME: "${FGA_DB_USER:-openfga}"
+      OPENFGA_DATASTORE_PASSWORD: "${FGA_DB_PASSWORD}"
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: "${FGA_API_KEY}"
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_LOG_FORMAT: json
+    depends_on:
+      fga-migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - app-fga
+      - fga-db
+
+  # Maakt of updatet de tabellen van OpenFGA in fga-db en stopt daarna.
+  fga-migrate:
+    image: openfga/openfga:v1.23.0
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://fga-db:5432/${FGA_DB_NAME:-openfga}?sslmode=disable"
+      OPENFGA_DATASTORE_USERNAME: "${FGA_DB_USER:-openfga}"
+      OPENFGA_DATASTORE_PASSWORD: "${FGA_DB_PASSWORD}"
+    depends_on:
+      fga-db:
+        condition: service_healthy
+    networks:
+      - fga-db
+
+  fga-db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: "${FGA_DB_NAME:-openfga}"
+      POSTGRES_USER: "${FGA_DB_USER:-openfga}"
+      POSTGRES_PASSWORD: "${FGA_DB_PASSWORD}"
+    volumes:
+      - fgadata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - fga-db
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.4
@@ -139,6 +197,7 @@ services:
 volumes:
   dbdata:
   kcdata:
+  fgadata:
   bw-storage:
   bw-data:
   bw-ui-data:
@@ -161,6 +220,10 @@ networks:
   app-db:
     internal: true
   kc-db:
+    internal: true
+  app-fga:
+    internal: true
+  fga-db:
     internal: true
   bw-db:
     name: bw-db

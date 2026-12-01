@@ -287,7 +287,8 @@ async function renderNew() {
             const subject = encrypt(document.getElementById('subject').value, key);
             const message = {
                 sender: currentUser(),
-                recipient: document.getElementById('recipient').value.trim(),
+                // Kleine letters, net als Keycloak en de server: anders klopt de MAC niet meer bij het lezen.
+                recipient: document.getElementById('recipient').value.trim().toLowerCase(),
                 keyLine: Number(document.getElementById('line').value),
                 subject,
                 body: encrypt(document.getElementById('text').value, key.slice(subject.length)),
